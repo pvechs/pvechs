@@ -1,0 +1,87 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/zh_CN_*.po'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gettext liblocale-po-perl libjson-perl
+
+      - name: Resolve source PO
+        id: src
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            PO=$(ls -t src/zh_CN_*.po | head -n1)
+          else
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "${#BEFORE}" -lt 40 ]; then
+              PO=$(ls -t src/zh_CN_*.po | head -n1)
+            else
+              PO=$(git diff --name-only "$BEFORE" ${{ github.sha }} -- 'src/zh_CN_*.po' | head -n1)
+            fi
+          fi
+          test -n "$PO" || { echo "No changed PO found"; exit 1; }
+          echo "file=$PO" >> "$GITHUB_OUTPUT"
+          echo "Using PO: $PO"
+
+      - name: Validate PO
+        run: msgfmt --check -o /dev/null "${{ steps.src.outputs.file }}"
+
+      - name: Build language catalogs
+        run: |
+          PO="${{ steps.src.outputs.file }}"
+          VER="pvechs $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          perl scripts/po2js.pl -t pve -v "$VER" -o release/pve-lang-zh_CN.js "$PO"
+          perl scripts/po2js.pl -t pbs -v "$VER" -o release/pbs-lang-zh_CN.js "$PO"
+          perl scripts/po2js.pl -t pmg -v "$VER" -o release/pmg-lang-zh_CN.js "$PO"
+          msgfmt --verbose --output-file release/catalog-zh_CN.mo "$PO"
+
+      - name: Verify artifacts
+        run: |
+          for f in pve-lang-zh_CN.js pbs-lang-zh_CN.js pmg-lang-zh_CN.js catalog-zh_CN.mo; do
+            test -s "release/$f" || { echo "Missing or empty: release/$f"; exit 1; }
+          done
+          for f in release/*-lang-zh_CN.js; do
+            grep -q '__proxmox_i18n_msgcat__' "$f" || { echo "Bad JS catalog: $f"; exit 1; }
+          done
+          echo "All 4 artifacts verified"
+          ls -lh release/
+
+      - name: Commit artifacts
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add release/
+          if git diff --cached --quiet; then
+            echo "No artifact changes, skip commit and release"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "chore: rebuild language catalogs from ${{ steps.src.outputs.file }}"
+            git push
+          fi
+        id: commit
+
+      - name: Create tag
+        if: steps.commit.outputs.skip != 'true'
+        run: |
+          TAG="v$(date -u +%Y%m%d%H%M)"
+          git tag "$TAG"
+          git push origin "$TAG"
+          echo "Created tag $TAG"

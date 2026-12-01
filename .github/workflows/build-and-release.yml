@@ -79,9 +79,31 @@ jobs:
         id: commit
 
       - name: Create tag
+        id: tag
         if: steps.commit.outputs.skip != 'true'
         run: |
           TAG="v$(date -u +%Y%m%d%H%M)"
           git tag "$TAG"
           git push origin "$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Created tag $TAG"
+
+      - name: Create GitHub Release
+        if: steps.commit.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: Release ${{ steps.tag.outputs.tag }}
+          body: |
+            Automated build from `${{ steps.src.outputs.file }}`.
+
+            Artifacts:
+            - pve-lang-zh_CN.js
+            - pbs-lang-zh_CN.js
+            - pmg-lang-zh_CN.js
+            - catalog-zh_CN.mo
+          files: |
+            release/pve-lang-zh_CN.js
+            release/pbs-lang-zh_CN.js
+            release/pmg-lang-zh_CN.js
+            release/catalog-zh_CN.mo
